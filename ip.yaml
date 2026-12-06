@@ -1,13 +1,12 @@
 name: sram
 version: 0.1.0
-spec: '0.1'
+spec: '0.3'
 kind: ip
 lang: bsv
 identity:
   slug: sram-tapeout-bsv
   display_name: On chip memory
-  summary: A register array today; the interface will not change when a macro is
-    available.
+  summary: Parameterized on-chip SRAM with optional synchronous macro timing and Hsiao (39,32) SECDED ECC.
   category: memory
   subcategories:
   - sram
@@ -28,19 +27,13 @@ params:
     range:
     - 64
     - 4096
-    desc: 字数。寄存器阵列，每字约 32 个触发器
 features:
   sync:
     type: bool
     default: false
-    desc: 同步存储：下一拍才答，也就是 SRAM/ROM 宏的形状。换宏的前提
-    area:
-      points:
-        '64': 1030.96
-        '128': 1249.64
-        '256': 1866.76
-        '512': 282.8
-      per: words
+  ecc:
+    type: bool
+    default: false
 emit:
 - kind: bsv
   package: Sram
@@ -50,70 +43,13 @@ emit:
   ctrl_slow: slow
   slow_when: sync
   ctrl: regs
+  pins:
+  - name: ecc_pins
+    type: SramEccPins
+    when:
+      ecc: true
 - kind: verilog-flat
   bus: apb4
 deps:
   hwcore: ^0.1
   amba: ^0.1
-area:
-  base:
-    points:
-      '64': 23782.36
-      '128': 47143.6
-      '256': 94372.6
-      '512': 184818.2
-    per: words
-  margin: 0.0048
-  model: points-additive
-  error:
-    bound: 0.0086
-    sign: over
-    note: powers of two are the measured grid and one hundred and ninety two is 
-      the falsification point between them; interpolation came in 0.38 percent 
-      under, so the curve is lifted by 0.0048 to keep every prediction at or 
-      above what was measured. The default of one thousand and twenty four words
-      is extrapolated along the last segment rather than synthesised, because 
-      thirty thousand flip flops once took the machine out of memory
-  measured:
-  - at:
-      words: 64
-      sync: false
-    um2: 23782.36
-  - at:
-      words: 128
-      sync: false
-    um2: 47143.6
-  - at:
-      words: 256
-      sync: false
-    um2: 94372.6
-  - at:
-      words: 512
-      sync: false
-    um2: 184818.2
-  - at:
-      words: 64
-      sync: true
-    um2: 24813.32
-  - at:
-      words: 128
-      sync: true
-    um2: 48393.24
-  - at:
-      words: 256
-      sync: true
-    um2: 96239.36
-  - at:
-      words: 512
-      sync: true
-    um2: 185101.0
-  corner:
-    tool: ecc
-    pdk: ics55
-    freq_mhz: 100
-    measured: '2026-09-10'
-    gen_digest: sha256:bff3c6d403e7f798
-dt:
-  node: memory
-  # 报实际容量，不是译码窗口
-  size: { knob: words, scale: 4 }

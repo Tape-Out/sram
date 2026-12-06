@@ -2,8 +2,8 @@ package Sram;
 
 import RegFile::*;
 import RegIf::*;
+import Ecc::*;
 
-// 恒定的只读桩：特性关掉时占位，写进去什么也不发生，综合器整片消掉
 function Reg#(t) roReg(t v) =
   interface Reg;
     method t _read = v;
@@ -16,42 +16,45 @@ function Wire#(t) roWire(t v) =
     method Action _write(t x) = noAction;
   endinterface;
 
-// 片上存储。本版用寄存器阵列——ICS55 的 SRAM 宏不在开放 PDK 里，拿不到就
-// 不能假装有（`notes/ecos-*` 已经记过这件事）。所以这个 IP 现在只适合放
-// 几 KB 的引导码与栈；真正的容量等宏到手再换实现，接口不必动。
-//
-// D38 那条「超过约 900 位就上 SRAM 宏」在这里成立：这是按地址读一项的存储，
-// 不是并行比对，跟 TLB、cache 标签、MAC 学习表不是一回事。
-
-// `sync` 开着就是宏的形状：地址进去，**下一拍**数据才出来。
-// 这一位不是性能选项，是「能不能换成宏」的开关。
 typedef struct {
   Bool sync;
+  Bool ecc;
 } SramCfg;
 
-// 两个口都在接口上，不随配置变形（与 uart 的 cts/rts 同一条规矩）：
-// 没被接的那个退化成常量，综合器整片消掉，不额外花钱。
+interface SramEccPins;
+  (* always_ready, always_enabled, prefix = "" *)
+  method Action inj((* port = "ecc_inj" *) Bit#(2) mode);
+  (* always_ready, result = "ecc_sbe" *) method Bool sbe;
+  (* always_ready, result = "ecc_dbe" *) method Bool dbe;
+endinterface
+
 interface SramIfc#(numeric type aw, numeric type dw, numeric type words);
-  interface RegIf#(aw, dw)     regs;   // 同拍答，sync 关时用
-  interface RegTarget#(aw, dw) slow;   // 下一拍答，sync 开时用
+  interface RegIf#(aw, dw)     regs;
+  interface RegTarget#(aw, dw) slow;
+  interface SramEccPins        ecc_pins;
 endinterface
 
 module mkSram#(SramCfg cfg)(SramIfc#(aw, dw, words))
     provisos (Mul#(TDiv#(dw, 8), 8, dw), Add#(_a, TLog#(words), aw),
-              Bits#(Bit#(dw), dw));
+              Add#(_b, 32, dw), Bits#(Bit#(dw), dw));
 
-  // 按说的字数分配，不按下一个 2 的幂。mkRegFileFull 走的是索引类型的
-  // 全量程：192 字的索引要 8 位，于是它真给 256 字，面积与 256 字一模一样
-  // （实测两者都是 94,372.60）。价目表在两点之间线性插值，于是低估三成，
-  // 「恒为高估」的承诺当场作废——这是证伪点量出来的。
   RegFile#(Bit#(TLog#(words)), Bit#(dw)) mem <-
     mkRegFile(0, fromInteger(valueOf(words) - 1));
 
-  // 同步那一路的状态。只有 syncStep 一条规则写，方法只发线——
-  // `ready` 与 `rspValid` 会被发起方在同一条规则里读，状态若被方法直接写，
-  // 两者会对调用者提出相反的次序要求，那条规则就永不触发。
-  // 按需例化：关掉时退化成常量，综合器整片消掉。只挡逻辑不挡例化的开关
-  // 一分钱都不省（uart 那边已经写过这条）。
+  RegFile#(Bit#(TLog#(words)), Bit#(7)) parMem = interface RegFile;
+    method Action upd(Bit#(TLog#(words)) a, Bit#(7) d) = noAction;
+    method Bit#(7) sub(Bit#(TLog#(words)) a) = 0;
+  endinterface;
+  if (cfg.ecc) parMem <- mkRegFile(0, fromInteger(valueOf(words) - 1));
+
+  Wire#(Bit#(2)) injW <- mkDWire(0);
+  Reg#(Bool) sbeR = roReg(False);
+  Reg#(Bool) dbeR = roReg(False);
+  if (cfg.ecc) begin
+    sbeR <- mkReg(False);
+    dbeR <- mkReg(False);
+  end
+
   Reg#(Bool)             sBusy = roReg(False);
   Reg#(Bool)             sAns  = roReg(False);
   Reg#(Bit#(dw))         sData = roReg(0);
@@ -69,14 +72,36 @@ module mkSram#(SramCfg cfg)(SramIfc#(aw, dw, words))
     sR    <- mkDWire(unpack(0));
   end
 
+  function Bit#(39) encodeWord(Bit#(32) d, Bit#(2) injMode);
+    Bit#(39) cw = eccEncode32(d);
+    Bit#(39) mask = (injMode == 2'd2) ? 39'h3 : ((injMode == 2'd1) ? 39'h1 : 39'h0);
+    return cw ^ mask;
+  endfunction
+
   rule syncStep (cfg.sync);
     if (sBusy) begin
       Bit#(TLog#(words)) i = truncate(sQ.addr >> 2);
       Bool oob = i > fromInteger(valueOf(words) - 1);
-      Bit#(dw) old = oob ? 0 : mem.sub(i);
-      if (sQ.write && !oob) mem.upd(i, applyStrb(old, sQ.wdata, sQ.wstrb));
+      Bit#(dw) rawOld = oob ? 0 : mem.sub(i);
+      match {.dec, .ce, .ue} = (cfg.ecc && !oob)
+                               ? eccDecode32({ parMem.sub(i), truncate(rawOld) })
+                               : tuple3(truncate(rawOld), False, False);
+      Bit#(dw) old = cfg.ecc ? zeroExtend(dec) : rawOld;
+      if (sQ.write && !oob) begin
+        Bit#(dw) merged = applyStrb(old, sQ.wdata, sQ.wstrb);
+        if (cfg.ecc) begin
+          Bit#(39) cw = encodeWord(truncate(merged), injW);
+          mem.upd(i, zeroExtend(cw[31:0]));
+          parMem.upd(i, cw[38:32]);
+        end else begin
+          mem.upd(i, merged);
+        end
+      end else if (cfg.ecc && !oob) begin
+        sbeR <= ce;
+        dbeR <= ue;
+      end
       sData <= old;
-      sErr  <= oob;
+      sErr  <= oob || (cfg.ecc && !sQ.write && ue);
       sAns  <= True;
       sBusy <= False;
     end else begin
@@ -88,12 +113,27 @@ module mkSram#(SramCfg cfg)(SramIfc#(aw, dw, words))
   interface RegIf regs;
     method ActionValue#(RegRsp#(dw)) access(RegReq#(aw, dw) r);
       Bit#(TLog#(words)) i = truncate(r.addr >> 2);
-      // 索引位宽是 2 的幂，字数不一定是——超出的地址要报错，不能悄悄绕回来
       Bool oob = i > fromInteger(valueOf(words) - 1);
-      Bit#(dw) old = oob ? 0 : mem.sub(i);
-      // sync 开着时这一路不该有人用：报错，不悄悄给个值
-      if (r.write && !oob && !cfg.sync) mem.upd(i, applyStrb(old, r.wdata, r.wstrb));
-      return RegRsp { rdata: cfg.sync ? 0 : old, err: oob || cfg.sync };
+      Bit#(dw) rawOld = oob ? 0 : mem.sub(i);
+      match {.dec, .ce, .ue} = (cfg.ecc && !oob)
+                               ? eccDecode32({ parMem.sub(i), truncate(rawOld) })
+                               : tuple3(truncate(rawOld), False, False);
+      Bit#(dw) old = cfg.ecc ? zeroExtend(dec) : rawOld;
+      if (r.write && !oob && !cfg.sync) begin
+        Bit#(dw) merged = applyStrb(old, r.wdata, r.wstrb);
+        if (cfg.ecc) begin
+          Bit#(39) cw = encodeWord(truncate(merged), injW);
+          mem.upd(i, zeroExtend(cw[31:0]));
+          parMem.upd(i, cw[38:32]);
+        end else begin
+          mem.upd(i, merged);
+        end
+      end else if (cfg.ecc && !oob && !cfg.sync) begin
+        sbeR <= ce;
+        dbeR <= ue;
+      end
+      return RegRsp { rdata: cfg.sync ? 0 : old,
+                      err: oob || cfg.sync || (cfg.ecc && !r.write && ue) };
     endmethod
   endinterface
 
@@ -107,6 +147,14 @@ module mkSram#(SramCfg cfg)(SramIfc#(aw, dw, words))
     method Bool ready = cfg.sync && !sBusy && !sAns;
     method Bool rspValid = sAns;
     method RegRsp#(dw) rsp = RegRsp { rdata: sData, err: sErr };
+  endinterface
+
+  interface SramEccPins ecc_pins;
+    method Action inj(Bit#(2) mode);
+      injW <= mode;
+    endmethod
+    method Bool sbe = sbeR;
+    method Bool dbe = dbeR;
   endinterface
 endmodule
 

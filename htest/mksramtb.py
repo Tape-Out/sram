@@ -15,6 +15,7 @@ cfg = json.loads(sys.argv[2]) if len(sys.argv) > 2 else {}
 label = cfg.get("label", "")
 words = int(cfg.get("knobs", {}).get("words", 1024))
 sync = bool(cfg.get("knobs", {}).get("sync", False))
+ecc = bool(cfg.get("knobs", {}).get("ecc", False))
 
 TOP = words - 1
 V0 = 0xA5A50001
@@ -33,7 +34,7 @@ import Sram::*;
 
 (* synthesize *)
 module mkSram{label}Tb(Empty);
-  SramIfc#(16, 32, {words}) d <- mkSram(SramCfg {{ sync: True }});
+  SramIfc#(16, 32, {words}) d <- mkSram(SramCfg {{ sync: True, ecc: {str(ecc).title()} }});
 
   Reg#(Bit#(8))  ph  <- mkReg(0);
   Reg#(Bit#(32)) cyc <- mkReg(0);
@@ -41,6 +42,7 @@ module mkSram{label}Tb(Empty);
   Reg#(Bool)     hold <- mkReg(False);
   Reg#(RegReq#(16, 32)) q <- mkRegU;
   Reg#(Bit#(8))  took <- mkReg(0);
+  Reg#(Bit#(2))  injReg <- mkReg(0);
 
   // 打一拍的快照：读被测件的组合输出与写它的请求不能在同一条规则里
   Reg#(Bool)          rv <- mkReg(False);
@@ -53,6 +55,7 @@ module mkSram{label}Tb(Empty);
 
   rule drive;
     d.slow.req(hold, q);
+    d.ecc_pins.inj(injReg);
   endrule
 
   rule tick_;
@@ -128,18 +131,23 @@ import Sram::*;
 
 // 由 htest/mksramtb.py 生成，勿手改。这一点：words={words}
 
-typedef enum {{ Write, Read, Strb, StrbCheck, Done }}
+typedef enum {{ Write, Read, Strb, StrbCheck, EccSbeWr, EccSbeRd, EccDbeWr, EccDbeRd, Done }}
   Phase deriving (Bits, Eq);
 
 (* synthesize *)
 module mkSram{label}Tb(Empty);
   SramIfc#(16, 32, {words}) d <- mkSram(
-      SramCfg {{ sync: {"True" if sync else "False"} }});
+      SramCfg {{ sync: {"True" if sync else "False"}, ecc: {"True" if ecc else "False"} }});
 
   Reg#(Phase)    ph  <- mkReg(Write);
   Reg#(Bit#(8))  s   <- mkReg(0);
   Reg#(Bit#(32)) cyc <- mkReg(0);
   Reg#(Bool)     bad <- mkReg(False);
+  Reg#(Bit#(2))  injReg <- mkReg(0);
+
+  rule drive_ecc;
+    d.ecc_pins.inj(injReg);
+  endrule
 
   rule tick_;
     cyc <= cyc + 1;
@@ -191,6 +199,48 @@ module mkSram{label}Tb(Empty);
     Bit#(32) want = (32'h{V0:08X} & 32'hFFFF00FF) | 32'h0000FF00;
     if (x.rdata != want) begin
       $display("FAIL byte strobe wrote %08h, want %08h", x.rdata, want);
+      bad <= True;
+    end
+    ph <= {"EccSbeWr" if ecc else "Done"};
+  endrule
+
+  rule eccSbeWr (ph == EccSbeWr);
+    if (s == 0) begin injReg <= 1; s <= 1; end
+    else begin
+      wr(16'h0008, 32'h12345678, 4'hF);
+      injReg <= 0;
+      s <= 0;
+      ph <= EccSbeRd;
+    end
+  endrule
+
+  rule eccSbeRd (ph == EccSbeRd);
+    let x <- d.regs.access(RegReq {{ addr: 16'h0008, write: False, wdata: 0, wstrb: 4'hF }});
+    if (x.rdata != 32'h12345678 || x.err) begin
+      $display("FAIL ecc SBE read got=%08h err=%0d", x.rdata, x.err);
+      bad <= True;
+    end
+    ph <= EccDbeWr;
+  endrule
+
+  rule eccDbeWr (ph == EccDbeWr);
+    if (!d.ecc_pins.sbe) begin
+      $display("FAIL ecc sbe flag not set");
+      bad <= True;
+    end
+    if (s == 0) begin injReg <= 2; s <= 1; end
+    else begin
+      wr(16'h000C, 32'hCAFEBABE, 4'hF);
+      injReg <= 0;
+      s <= 0;
+      ph <= EccDbeRd;
+    end
+  endrule
+
+  rule eccDbeRd (ph == EccDbeRd);
+    let x <- d.regs.access(RegReq {{ addr: 16'h000C, write: False, wdata: 0, wstrb: 4'hF }});
+    if (!x.err) begin
+      $display("FAIL ecc DBE did not assert err");
       bad <= True;
     end
     ph <= Done;
