@@ -1,31 +1,43 @@
-# sram
+<div align="center">
 
-On-chip SRAM controller wrapping the ICS55 macros.
+<h1>sram</h1>
 
-![maturity](https://img.shields.io/badge/maturity-simulated-yellow) ![license](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0%20OR%20MulanPSL--2.0-blue)
+<a href="https://github.com/Tape-Out/xrspec"><img alt="spec" src="https://img.shields.io/badge/spec-v0.3-2E3440?style=flat-square"></a>
+<img alt="lang" src="https://img.shields.io/badge/lang-BSV-4C6A92?style=flat-square">
+<img alt="bus" src="https://img.shields.io/badge/bus-flat-5E81AC?style=flat-square">
+<a href="LICENSE-MIT"><img alt="MIT" src="https://img.shields.io/badge/MIT-5E81AC?style=flat-square"></a>
+<a href="LICENSE-APACHE"><img alt="Apache-2.0" src="https://img.shields.io/badge/Apache--2.0-6D8CB5?style=flat-square"></a>
+<a href="LICENSE-MULAN"><img alt="MulanPSL-2.0" src="https://img.shields.io/badge/MulanPSL--2.0-8FC6D6?style=flat-square"></a>
 
-Part of the [Tape-Out](https://github.com/Tape-Out) IP library: Bluespec IP over the
-bus-neutral contracts in [`hwcore`](https://github.com/Tape-Out/hwcore), assembled by
-[`xirang`](https://github.com/Tape-Out/xirang). Maturity runs `planned` -> `simulated` ->
-`fpga-proven` -> `asic-ready` -> `silicon-proven`.
+<sub>Parameterized on-chip SRAM with optional synchronous macro timing and Hsiao (39,32) SECDED ECC.</sub>
 
-## Status
+</div>
 
-Planned. What sits in this repository today is the retired picorv32-era Verilog,
-kept for provenance; the Bluespec rewrite has not landed yet.
+<hr>
 
-## Notes
+<h3>Configuration</h3>
 
-internal sram of chip
+<div align="center">
+<table>
+<tr><th align="center" valign="middle"><small>Knob</small></th><th align="center" valign="middle"><small>Default</small></th><th align="center" valign="middle"><small>Type / Domain</small></th><th align="center" valign="middle"><small>Description</small></th></tr>
+<tr><td align="center" valign="middle"><small><code>words</code></small></td><td align="center" valign="middle"><small><code>1024</code></small></td><td align="center" valign="middle"><small><code>[64, 4096]</code></small></td><td align="center" valign="middle"><small>Parameter words</small></td></tr>
+<tr><td align="center" valign="middle"><small><code>sync</code></small></td><td align="center" valign="middle"><small><code>False</code></small></td><td align="center" valign="middle"><small><code>bool</code></small></td><td align="center" valign="middle"><small>Feature toggle sync</small></td></tr>
+<tr><td align="center" valign="middle"><small><code>ecc</code></small></td><td align="center" valign="middle"><small><code>False</code></small></td><td align="center" valign="middle"><small><code>bool</code></small></td><td align="center" valign="middle"><small>Feature toggle ecc</small></td></tr>
+</table>
+</div>
 
-## License
+<hr>
 
-任选其一：
+<h3>Usage</h3>
 
-- [MIT](LICENSE-MIT)
-- [Apache 2.0](LICENSE-APACHE)
-- [木兰宽松许可证 第2版](LICENSE-MULAN)
+```console
+$ ran lint sram
+$ ran test sram
+$ ran export sram -f rdl
+```
 
-`SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0`
+<hr>
 
-除非另行说明，你提交的贡献按上述三者同时授权，不附加其他条件。
+<h3>License</h3>
+
+Licensed under [MIT](LICENSE-MIT), [Apache-2.0](LICENSE-APACHE), or [MulanPSL-2.0](LICENSE-MULAN).
